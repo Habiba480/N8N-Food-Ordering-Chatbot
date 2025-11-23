@@ -1,0 +1,760 @@
+{
+  "name": "Mini Food-Ordering Chatbot",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "message",
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "60b785e3-f9eb-423a-aa43-080467f8be38",
+      "name": "Telegram Trigger",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1280,
+        640
+      ],
+      "webhookId": "e4a92c75-ebed-4653-9208-832471d447cc",
+      "alwaysOutputData": false,
+      "retryOnFail": false,
+      "credentials": {
+        "telegramApi": {
+          "id": "qyju91KV0UBE1aUI",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "/* Single source-of-truth menu. Update here to change items. */\nreturn [{\n  json: {\n    menu: {\n      burgers: [ { code: 'BG1', name: 'Cheeseburger', price: 45 }, { code: 'BG2', name: 'Veggie Burger', price: 40 } ],\n      sides:   [ { code: 'SD1', name: 'Fries', price: 15 }, { code: 'SD2', name: 'Onion Rings', price: 20 } ],\n      drinks:  [ { code: 'DR1', name: 'Coke', price: 10 }, { code: 'DR2', name: 'Orange Juice', price: 15 } ]\n    }\n  }\n}];"
+      },
+      "id": "a8ccc089-d7a9-4aad-913d-e8e6adcf653b",
+      "name": "Menu Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -368,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build menu text and inline keyboard grouped by category\nconst menu = $input.first().json.menu;\nconst chatId = $json.callback_query?.message?.chat?.id || $json.message?.chat?.id || $json.chatId;\n\nlet text = '🍔 *Menu*\\n\\n';\nconst inline_keyboard = [];\n\n// Helper to push row per category (2 buttons per row)\nfunction pushCategoryRow(items) {\n  const row = [];\n  items.forEach(i => {\n    row.push({ text: `➕ ${i.name} - ${i.price} EGP`, callback_data: `ADD_${i.code}` });\n  });\n  // split into rows of 2 buttons for nicer layout\n  for (let i = 0; i < row.length; i += 2) {\n    inline_keyboard.push(row.slice(i, i+2));\n  }\n}\n\ntext += '*Burgers*\\n';\nmenu.burgers.forEach(i => text += `${i.code} — ${i.name} — ${i.price} EGP\\n`);\npushCategoryRow(menu.burgers);\n\ntext += '\\n*Sides*\\n';\nmenu.sides.forEach(i => text += `${i.code} — ${i.name} — ${i.price} EGP\\n`);\npushCategoryRow(menu.sides);\n\ntext += '\\n*Drinks*\\n';\nmenu.drinks.forEach(i => text += `${i.code} — ${i.name} — ${i.price} EGP\\n`);\npushCategoryRow(menu.drinks);\n\n// action row\ninline_keyboard.push([{ text: '🛒 View Cart', callback_data: 'my_cart' }, { text: '🔙 Back', callback_data: '/start' }]);\n\nreturn [{ json: { chatId, text, replyMarkup: { inline_keyboard } } }];"
+      },
+      "id": "f8c3b64c-afed-4d4e-8cac-52efbdc9f7ee",
+      "name": "Build Menu Buttons",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        288
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "6c82164f-4b88-4699-9ad9-0a27f891fa6c",
+      "name": "Send Menu Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        112,
+        288
+      ],
+      "webhookId": "eff6dc36-512f-4166-81f2-b182833840b0",
+      "credentials": {
+        "telegramApi": {
+          "id": "qyju91KV0UBE1aUI",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Handle Add-to-cart callbacks; use Data Store for persistence\nconst cb = $input.first().json.callback_query?.data || '';\nif (!cb || !cb.startsWith('ADD_')) {\n  return [{ json: { ok: false, error: 'Not an ADD action' } }];\n}\nconst code = cb.replace('ADD_', '').trim();\nconst chatId = $input.first().json.callback_query.message.chat.id.toString();\n\n// menu lookup (same single source-of-truth) -- keep in sync with Menu Data\nconst menu = {\n  BG1: { code: 'BG1', name: 'Cheeseburger', price: 45 },\n  BG2: { code: 'BG2', name: 'Veggie Burger', price: 40 },\n  SD1: { code: 'SD1', name: 'Fries', price: 15 },\n  SD2: { code: 'SD2', name: 'Onion Rings', price: 20 },\n  DR1: { code: 'DR1', name: 'Coke', price: 10 },\n  DR2: { code: 'DR2', name: 'Orange Juice', price: 15 }\n};\n\nconst item = menu[code];\nif (!item) {\n  return [{ json: { chatId, text: `❌ Unknown item code: ${code}` } }];\n}\n\n// Load datastore 'carts'\nconst store = await this.helpers.getDataStore('carts');\nlet cart = await store.get(chatId) || [];\n\n// find existing\nconst existing = cart.find(x => x.code === code);\nif (existing) existing.quantity += 1; else cart.push({ code: item.code, name: item.name, price: item.price, quantity: 1 });\n\nawait store.set(chatId, cart);\n\nconst message = `✅ Added *${item.name}* to your cart.`;\nreturn [{ json: { chatId, text: message, replyMarkup: { inline_keyboard: [[{ text: '🛒 View Cart', callback_data: 'my_cart' }, { text: '🍔 Menu', callback_data: 'view_menu' }]] } } }];"
+      },
+      "id": "7f1c1d0f-1478-4901-9410-0abea2b88285",
+      "name": "Handle Add To Cart",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        1024
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Read cart for chat and return formatted message\nconst chatId = ($input.first().json.chatId || $input.first().json.callback_query?.message?.chat?.id || $input.first().json.message?.chat?.id).toString();\nconst store = await this.helpers.getDataStore('carts');\nconst cart = await store.get(chatId) || [];\n\nif (!cart || cart.length === 0) {\n  return [{ json: { chatId, text: '🛒 Your cart is empty.', replyMarkup: { inline_keyboard: [[{ text: '🍔 View Menu', callback_data: 'view_menu' }]] } } }];\n}\n\nlet total = 0;\nlet text = '🛒 *Your Cart*\\n\\n';\ncart.forEach((it, idx) => { const line = it.quantity * it.price; total += line; text += `${idx+1}. *${it.name}* x${it.quantity} — ${line} EGP\\n`; });\ntext += `\\n*Total:* ${total} EGP`;\n\nconst keyboard = [ [{ text: '✅ Checkout', callback_data: 'checkout' }, { text: '🗑️ Clear Cart', callback_data: 'clear_cart' }], [{ text: '🍔 Back to Menu', callback_data: 'view_menu' }] ];\n\nreturn [{ json: { chatId, text, replyMarkup: { inline_keyboard: keyboard } } }];"
+      },
+      "id": "f3390b2a-a460-4a8f-98ee-44fd56a1ad73",
+      "name": "Build Cart Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -288,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "53cf55b1-967e-425a-94bf-968189fdbd44",
+      "name": "Send Telegram Response",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        336,
+        448
+      ],
+      "webhookId": "1795fa70-b966-4093-b700-a82a72efccec",
+      "credentials": {
+        "telegramApi": {
+          "id": "qyju91KV0UBE1aUI",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clear cart in Data Store\nconst chatId = ($input.first().json.chatId || $input.first().json.callback_query?.message?.chat?.id || $input.first().json.message?.chat?.id).toString();\nconst store = await this.helpers.getDataStore('carts');\nawait store.delete(chatId);\nreturn [{ json: { chatId, text: '🗑️ Your cart is now empty.', replyMarkup: { inline_keyboard: [[{ text: '🍔 View Menu', callback_data: 'view_menu' }]] } } }];"
+      },
+      "id": "ff5399ca-3423-4a14-95fc-1dd1948e6349",
+      "name": "Handle Clear Cart",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -272,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId || $json.callback_query?.message?.chat?.id || $json.message?.chat?.id }}",
+        "text": "Please choose Pickup or Delivery:",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "🏪 Pickup",
+                    "additionalFields": {
+                      "callback_data": "checkout_pickup"
+                    }
+                  },
+                  {
+                    "text": "🚚 Delivery",
+                    "additionalFields": {
+                      "callback_data": "checkout_delivery"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {}
+      },
+      "id": "e833f129-077f-4648-a739-f3e627ea07ae",
+      "name": "Send Checkout Options",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -400,
+        832
+      ],
+      "webhookId": "9cf1b7ff-d16b-4589-94ae-3b201430f3b7",
+      "credentials": {
+        "telegramApi": {
+          "id": "qyju91KV0UBE1aUI",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process checkout type, save to datastore and prompt for Name\nconst cb = $input.first().json.callback_query?.data || '';\nconst chatId = $input.first().json.callback_query?.message?.chat?.id.toString();\nconst store = await this.helpers.getDataStore('carts');\nlet meta = await store.get(`${chatId}_meta`) || {};\n\nif (cb === 'checkout_pickup') meta.order_type = 'pickup';\nelse if (cb === 'checkout_delivery') meta.order_type = 'delivery';\nelse if (cb && cb.startsWith('checkout_')) meta.order_type = cb.split('_')[1];\n\nawait store.set(`${chatId}_meta`, meta);\nconst prompt = meta.order_type === 'pickup' ? 'Please enter your *Name* and *Store* (e.g., John Doe, Downtown Store)' : 'Please enter your *Name* and *Delivery Address* (e.g., John Doe, 123 Main St)';\nreturn [{ json: { chatId, text: prompt } }];"
+      },
+      "id": "32761384-7321-4026-aad9-963fd7467cf9",
+      "name": "Process Checkout Type",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse user-provided checkout info (Name, Phone, Address/Store) from a single line\nconst raw = $input.first().json.message?.text || '';\nconst chatId = $input.first().json.message.chat.id.toString();\nconst parts = raw.split(',').map(s=>s.trim()).filter(Boolean);\nconst store = await this.helpers.getDataStore('carts');\nlet meta = await store.get(`${chatId}_meta`) || {};\n\nlet profile = meta.profile || {};\n\n// Expected minimal: Name, Phone, [Address/Store]\nif (parts.length >= 2) {\n  profile.name = parts[0];\n  profile.phone = parts[1].replace(/\\D/g,'');\n  if (parts.length >= 3) {\n    if (meta.order_type === 'pickup') profile.store = parts.slice(2).join(', ');\n    else profile.address = parts.slice(2).join(', ');\n  }\n} else {\n  return [{ json: { chatId, text: '❌ Please send: Name, Phone, Address/Store (comma separated)' } }];\n}\n\n// Basic phone validation (Egypt-style or international starting with +)\nconst phone = profile.phone;\nif (!/^\\+?\\d{9,15}$/.test(phone)) {\n  return [{ json: { chatId, text: '❌ Invalid phone format. Send digits or +countrycode.' } }];\n}\n\nmeta.profile = profile;\nawait store.set(`${chatId}_meta`, meta);\nreturn [{ json: { chatId, text: '✅ Details saved. Confirm checkout?', replyMarkup: { inline_keyboard: [[{ text: 'Confirm Order', callback_data: 'confirm_order' }, { text: 'Cancel', callback_data: 'view_menu' }]] } } }];"
+      },
+      "id": "369b2749-c029-4434-a399-dc1d81b49a0a",
+      "name": "Collect & Validate User Info",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Confirm order: build order summary, persist order record, clear cart meta, and return confirmation\nconst chatId = $input.first().json.callback_query?.message?.chat?.id.toString();\nconst store = await this.helpers.getDataStore('carts');\nconst cart = await store.get(chatId) || [];\nconst meta = await store.get(`${chatId}_meta`) || {};\nif (!cart || cart.length === 0) return [{ json: { chatId, text: '⚠️ Your cart is empty.' } }];\n\n// Create order id\nconst orderId = `ORD-${Date.now().toString().slice(-6)}`;\nlet total = 0; let itemsText = '';\ncart.forEach(it => { total += it.price * it.quantity; itemsText += `${it.name} x${it.quantity} — ${it.price*it.quantity} EGP\\n`; });\n\nconst summary = `✅ *Order Confirmed!*\\nOrder ID: *${orderId}*\\n\\n*Customer:* ${meta.profile?.name || 'N/A'}\\n*Phone:* ${meta.profile?.phone || 'N/A'}\\n*Type:* ${meta.order_type || 'pickup'}\\n${meta.order_type === 'delivery' ? `*Address:* ${meta.profile?.address || 'N/A'}\\n` : `*Store:* ${meta.profile?.store || 'N/A'}\\n`}\\n*Items:*\\n${itemsText}\\n*Total:* ${total} EGP`;\n\n// Save order record\nconst orders = await store.get('orders') || [];\norders.push({ orderId, chatId, profile: meta.profile, items: cart, total, createdAt: new Date().toISOString() });\nawait store.set('orders', orders);\n\n// Clear user cart and meta\nawait store.delete(chatId);\nawait store.delete(`${chatId}_meta`);\n\n// Prepare whatsapp summary\nconst waSummary = `New order ${orderId}\\nCustomer: ${meta.profile?.name} - ${meta.profile?.phone}\\nTotal: ${total} EGP`;\n\nreturn [{ json: { chatId, text: summary, waSummary, orderId, replyMarkup: { inline_keyboard: [[{ text: '🍔 Order Again', callback_data: 'view_menu' }]] } } }];"
+      },
+      "id": "4f90b899-9e3e-42db-93ce-9a87049bae39",
+      "name": "Confirm & Save Order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        208,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "predefinedCredentialType",
+        "requestMethod": "POST",
+        "url": "=https://graph.facebook.com/v17.0/{{ $vars.WHATSAPP_PHONE_NUMBER_ID }}/messages",
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "={ \"messaging_product\":\"whatsapp\",\"to\":\"{{ $vars.ADMIN_PHONE_NUMBER }}\",\"type\":\"text\",\"text\":{ \"body\": \"={{ $json.waSummary }}\" } }"
+      },
+      "id": "a20f659f-76b9-4324-a5c5-1ca4afb6309a",
+      "name": "Send WhatsApp Admin",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [
+        448,
+        880
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.callback_query?.message?.chat?.id || $json.message?.chat?.id }}",
+        "text": "👋 Welcome to Mini FoodBot! Choose an option below:",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "🍔 View Menu",
+                    "additionalFields": {
+                      "callback_data": "view_menu"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "🛒 My Cart",
+                    "additionalFields": {
+                      "callback_data": "my_cart"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "💳 Checkout",
+                    "additionalFields": {
+                      "callback_data": "checkout"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {}
+      },
+      "id": "9bf5db26-09e3-4092-877e-4fc05d000bf2",
+      "name": "Send Welcome Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        -1056,
+        640
+      ],
+      "webhookId": "9401f88e-c712-4ddf-8d13-73642b3a1047",
+      "credentials": {
+        "telegramApi": {
+          "id": "qyju91KV0UBE1aUI",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "checkout_pickup",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Pickup"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "checkout_delivery",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Delivery"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "confirm_order",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "ConfirmOrder"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c929d56e-843e-4dc1-99d0-120127a6f29b",
+      "name": "Route Checkout Callback",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -176,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "44be1100-8546-46ee-8df4-9eb766a27240",
+      "name": "Send Prompt Message",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        448,
+        720
+      ],
+      "webhookId": "6d6442df-dd64-48ce-a053-08779293869f",
+      "credentials": {
+        "telegramApi": {
+          "id": "qyju91KV0UBE1aUI",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chatId }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "inlineKeyboard",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "35a018b8-18af-4144-ae0d-bbf7199cce52",
+      "name": "Send Order Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        464,
+        1040
+      ],
+      "webhookId": "8fa4d915-5513-4e21-bebf-72e99d41d341",
+      "credentials": {
+        "telegramApi": {
+          "id": "qyju91KV0UBE1aUI",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "view_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "ViewMenu"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "my_cart",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "MyCart"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "clear_cart",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "ClearCart"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "checkout",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "Checkout"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.callback_query?.data }}",
+                    "rightValue": "ADD_",
+                    "operator": {
+                      "type": "string",
+                      "operation": "startsWith"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "AddToCart"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.message?.text }}",
+                    "rightValue": "",
+                    "operator": {
+                      "type": "string",
+                      "operation": "notEquals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "FreeText"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e2a8a53e-21d4-41a0-ac17-16481fe30979",
+      "name": "Route Message Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [
+        -832,
+        560
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Menu Data": {
+      "main": [
+        [
+          {
+            "node": "Build Menu Buttons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Menu Buttons": {
+      "main": [
+        [
+          {
+            "node": "Send Menu Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Checkout Type": {
+      "main": [
+        [
+          {
+            "node": "Send Prompt Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger": {
+      "main": [
+        [
+          {
+            "node": "Send Welcome Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Cart Message": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Welcome Message": {
+      "main": [
+        [
+          {
+            "node": "Route Message Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Checkout Options": {
+      "main": [
+        [
+          {
+            "node": "Route Checkout Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Checkout Callback": {
+      "main": [
+        [
+          {
+            "node": "Process Checkout Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process Checkout Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Confirm & Save Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm & Save Order": {
+      "main": [
+        [
+          {
+            "node": "Send Order Confirmation",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send WhatsApp Admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Message Type": {
+      "main": [
+        [
+          {
+            "node": "Menu Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Cart Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Clear Cart",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Checkout Options",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Add To Cart",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Collect & Validate User Info",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Add To Cart": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Clear Cart": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect & Validate User Info": {
+      "main": [
+        [
+          {
+            "node": "Send Telegram Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "1dd5f3b5-ba2b-4f25-a336-d90072ff6068",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "953e0e9ff8375bb9bf5e86a0b9b3b39fa3738b78d9e113e74fd2afe02438e7da"
+  },
+  "id": "ZSURSf63Owj5fLHb",
+  "tags": []
+}
